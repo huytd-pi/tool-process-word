@@ -1,6 +1,26 @@
-import type { DocumentSettings, HealthStatus, NormalizeResponse } from '../types';
+import type {
+  DocumentSettings,
+  ExtractedImageItem,
+  HealthStatus,
+  NormalizeResponse,
+  WordToMarkdownResponse
+} from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+
+function extractFilenameFromHeaders(resp: Response, fallback: string): string {
+  const disposition = resp.headers.get('Content-Disposition');
+  if (!disposition) return fallback;
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match) {
+    return decodeURIComponent(utf8Match[1]);
+  }
+  const asciiMatch = disposition.match(/filename="?([^";]+)"?/i);
+  if (asciiMatch) {
+    return asciiMatch[1];
+  }
+  return fallback;
+}
 
 export async function fetchHealth(): Promise<HealthStatus> {
   const resp = await fetch(`${API_BASE_URL}/api/health`);
@@ -77,21 +97,7 @@ export async function convertToDocx(
     throw new Error(errorData.detail || `Lỗi chuyển đổi Word (Mã ${resp.status})`);
   }
 
-  // Extract filename from header
-  let filename = settings.custom_filename || 'document.docx';
-  const disposition = resp.headers.get('Content-Disposition');
-  if (disposition) {
-    const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
-    if (utf8Match) {
-      filename = decodeURIComponent(utf8Match[1]);
-    } else {
-      const asciiMatch = disposition.match(/filename="?([^";]+)"?/i);
-      if (asciiMatch) {
-        filename = asciiMatch[1];
-      }
-    }
-  }
-
+  const filename = extractFilenameFromHeaders(resp, settings.custom_filename || 'document.docx');
   const warningsCount = parseInt(resp.headers.get('X-Warnings-Count') || '0', 10);
   const blob = await resp.blob();
 
@@ -156,21 +162,57 @@ export async function exportLatex(
     throw new Error(errorData.detail || `Lỗi xuất file LaTeX (Mã ${resp.status})`);
   }
 
-  let filename = custom_filename || 'document.tex';
-  if (!filename.endsWith('.tex')) filename += '.tex';
-  const disposition = resp.headers.get('Content-Disposition');
-  if (disposition) {
-    const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
-    if (utf8Match) {
-      filename = decodeURIComponent(utf8Match[1]);
-    } else {
-      const asciiMatch = disposition.match(/filename="?([^";]+)"?/i);
-      if (asciiMatch) {
-        filename = asciiMatch[1];
-      }
-    }
-  }
+  let fallbackName = custom_filename || 'document.tex';
+  if (!fallbackName.endsWith('.tex')) fallbackName += '.tex';
+  const filename = extractFilenameFromHeaders(resp, fallbackName);
 
   const blob = await resp.blob();
+  return { blob, filename };
+}
+
+export async function convertWordToMarkdown(file: File): Promise<WordToMarkdownResponse> {
+  const formData = new FormData();
+  formData.append('file', file);
+
+  const resp = await fetch(`${API_BASE_URL}/api/word-to-markdown`, {
+    method: 'POST',
+    body: formData
+  });
+
+  if (!resp.ok) {
+    const errorData = await resp.json().catch(() => ({}));
+    throw new Error(errorData.detail || `Lỗi chuyển đổi Word sang Markdown (Mã ${resp.status})`);
+  }
+
+  return resp.json();
+}
+
+export async function exportMarkdownBundle(
+  folderName: string,
+  markdown: string,
+  images: ExtractedImageItem[]
+): Promise<{ blob: Blob; filename: string }> {
+  const resp = await fetch(`${API_BASE_URL}/api/export-markdown-bundle`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      folder_name: folderName,
+      markdown,
+      images: images.map((img) => ({
+        relative_path: img.relative_path,
+        data_base64: img.data_base64
+      }))
+    })
+  });
+
+  if (!resp.ok) {
+    const errorData = await resp.json().catch(() => ({}));
+    throw new Error(errorData.detail || `Lỗi đóng gói thư mục Markdown (Mã ${resp.status})`);
+  }
+
+  const fallback = `${folderName || 'Tai_Lieu_Markdown'}.zip`;
+  const filename = extractFilenameFromHeaders(resp, fallback);
+  const blob = await resp.blob();
+
   return { blob, filename };
 }

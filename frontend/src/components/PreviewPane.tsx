@@ -12,10 +12,9 @@ import {
   Download,
   RefreshCw
 } from 'lucide-react';
-import { marked } from 'marked';
-import katex from 'katex';
 import type { BlockItem } from '../types';
 import { convertToLatex } from '../services/api';
+import { countMathEquations, renderMarkdownWithKatex } from '../services/markdownRenderer';
 
 interface PreviewPaneProps {
   processedMarkdown: string;
@@ -142,98 +141,10 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
 
   // Render markdown with KaTeX math formula preservation
   const renderedHtml = useMemo(() => {
-    if (!processedMarkdown.trim()) {
-      return '<div class="preview-empty">Chưa có nội dung xem trước. Hãy dán bài viết hoặc chọn bài mẫu bên trái rồi bấm <strong>Chuẩn Hóa</strong> hoặc <strong>Chuyển Đổi Trực Tiếp</strong>.</div>';
-    }
-
-    let text = processedMarkdown;
-    const mathMap: Record<string, string> = {};
-    let mathIndex = 0;
-
-    // 1. Extract Display Math: \[ ... \] and \\[ ... \\]
-    text = text.replace(/(?:\\\\|\\)\[([\s\S]*?)(?:\\\\|\\)\]/g, (_, equation) => {
-      const placeholder = `%%%MATH_DISPLAY_${mathIndex}%%%`;
-      mathIndex++;
-      try {
-        const rendered = katex.renderToString(equation.trim(), {
-          displayMode: true,
-          throwOnError: false
-        });
-        mathMap[placeholder] = `<div class="katex-display-container">${rendered}</div>`;
-      } catch (e: any) {
-        mathMap[placeholder] = `<div class="katex-error">[Lỗi công thức: ${equation}]</div>`;
-      }
-      return placeholder;
-    });
-
-    // 2. Extract Display Math: $$ ... $$
-    text = text.replace(/\$\$([\s\S]*?)\$\$/g, (_, equation) => {
-      const placeholder = `%%%MATH_DISPLAY_${mathIndex}%%%`;
-      mathIndex++;
-      try {
-        const rendered = katex.renderToString(equation.trim(), {
-          displayMode: true,
-          throwOnError: false
-        });
-        mathMap[placeholder] = `<div class="katex-display-container">${rendered}</div>`;
-      } catch (e: any) {
-        mathMap[placeholder] = `<div class="katex-error">[Lỗi công thức: ${equation}]</div>`;
-      }
-      return placeholder;
-    });
-
-    // 3. Extract Inline Math: \( ... \) and \\( ... \\)
-    text = text.replace(/(?:\\\\|\\)\(([\s\S]*?)(?:\\\\|\\)\)/g, (_, equation) => {
-      const placeholder = `%%%MATH_INLINE_${mathIndex}%%%`;
-      mathIndex++;
-      const cleanEq = equation.trim().replace(/\s+/g, ' ');
-      try {
-        const rendered = katex.renderToString(cleanEq, {
-          displayMode: false,
-          throwOnError: false
-        });
-        mathMap[placeholder] = `<span class="katex-inline-container">${rendered}</span>`;
-      } catch (e: any) {
-        mathMap[placeholder] = `<span class="katex-error">[\\(${cleanEq}\\)]</span>`;
-      }
-      return placeholder;
-    });
-
-    // 4. Extract Inline Math: $ ... $ (handling interior whitespace)
-    text = text.replace(/(?<!\$)\$(?!\$)\s*([^\$\n]+?(?:\n[^\$\n]+?)?)\s*(?<!\$)\$(?!\$)/g, (fullMatch, equation) => {
-      const cleanEq = equation.trim().replace(/\s+/g, ' ');
-      // Avoid currency
-      if (/^\d+([.,]\d+)?(\s*(USD|VND|k|m|b|đ|triệu|nghìn))?$/i.test(cleanEq)) {
-        return fullMatch;
-      }
-      const placeholder = `%%%MATH_INLINE_${mathIndex}%%%`;
-      mathIndex++;
-      try {
-        const rendered = katex.renderToString(cleanEq, {
-          displayMode: false,
-          throwOnError: false
-        });
-        mathMap[placeholder] = `<span class="katex-inline-container">${rendered}</span>`;
-      } catch (e: any) {
-        mathMap[placeholder] = `<span class="katex-error">[$${cleanEq}$]</span>`;
-      }
-      return placeholder;
-    });
-
-    // 5. Render markdown through marked
-    let html = '';
-    try {
-      html = marked.parse(text, { async: false, gfm: true, breaks: false }) as string;
-    } catch (e: any) {
-      html = `<div class="preview-error">Lỗi hiển thị Markdown: ${e.message}</div>`;
-    }
-
-    // 6. Restore KaTeX equations
-    Object.keys(mathMap).forEach((placeholder) => {
-      html = html.replace(new RegExp(placeholder, 'g'), mathMap[placeholder]);
-    });
-
-    return html;
+    return renderMarkdownWithKatex(
+      processedMarkdown,
+      '<div class="preview-empty">Chưa có nội dung xem trước. Hãy dán bài viết hoặc chọn bài mẫu bên trái rồi bấm <strong>Chuẩn Hóa</strong> hoặc <strong>Chuyển Đổi Trực Tiếp</strong>.</div>'
+    );
   }, [processedMarkdown]);
 
   const handleCopyMarkdown = () => {
@@ -250,13 +161,7 @@ export const PreviewPane: React.FC<PreviewPaneProps> = ({
   };
 
   // Count math equations
-  const mathCount = useMemo(() => {
-    const displayMatches = processedMarkdown.match(/\$\$[\s\S]*?\$\$/g) || [];
-    const inlineMatches = processedMarkdown.match(/(?<!\$)\$(?!\$)[^\$\n]+?(?<!\$)\$(?!\$)/g) || [];
-    const latexInlineMatches = processedMarkdown.match(/(?:\\\\|\\)\([\s\S]*?(?:\\\\|\\)\)/g) || [];
-    const latexDisplayMatches = processedMarkdown.match(/(?:\\\\|\\)\[[\s\S]*?(?:\\\\|\\)\]/g) || [];
-    return displayMatches.length + inlineMatches.length + latexInlineMatches.length + latexDisplayMatches.length;
-  }, [processedMarkdown]);
+  const mathCount = useMemo(() => countMathEquations(processedMarkdown), [processedMarkdown]);
 
   return (
     <div className="pane-container preview-pane">

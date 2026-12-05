@@ -6,18 +6,25 @@ from typing import Tuple, List
 import httpx
 from .schemas import WarningItem
 
+def sanitize_base_name(name: str, default: str = "document_export") -> str:
+    """Removes illegal filesystem characters and caps length for a base file/folder name."""
+    if not name:
+        return default
+    clean = re.sub(r'[\\/*?:"<>|\r\n\t]', "", name)
+    clean = re.sub(r"\s+", " ", clean).strip().strip(".")
+    if not clean:
+        clean = default
+    if len(clean) > 80:
+        clean = clean[:80].strip()
+    return clean or default
+
 def sanitize_filename(name: str) -> str:
     """Removes illegal filesystem characters and cleans up filename for download."""
     if not name:
         return "document_export.docx"
-    # Remove invalid characters for Windows and Unix
-    clean = re.sub(r'[\\/*?:"<>|\r\n\t]', "", name)
-    clean = re.sub(r"\s+", " ", clean).strip()
-    if not clean:
-        clean = "document_export"
+    clean = sanitize_base_name(name, "document_export")
     if not clean.lower().endswith(".docx"):
         clean += ".docx"
-    # Cap length to 80 characters (excluding .docx)
     base, ext = os.path.splitext(clean)
     if len(base) > 80:
         base = base[:80].strip()

@@ -336,3 +336,193 @@ $$
     assert "attachment" in resp_exp.headers.get("Content-Disposition", "")
     assert ".tex" in resp_exp.headers.get("Content-Disposition", "")
     assert len(resp_exp.content) > 0
+
+
+def _make_solid_png(rgb: tuple[int, int, int]) -> bytes:
+    import struct
+    import zlib
+
+    w, h = 4, 4
+    raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _build_sample_docx_with_images() -> bytes:
+    from docx import Document
+    from docx.shared import Inches
+
+    png_red = _make_solid_png((255, 0, 0))
+    png_green = _make_solid_png((0, 255, 0))
+    doc = Document()
+    doc.add_heading("Báo Cáo Thử Nghiệm Hình Ảnh", level=1)
+    doc.add_paragraph("Đoạn văn tiếng Việt đầu tiên trước hình ảnh minh họa.")
+    doc.add_picture(io.BytesIO(png_red), width=Inches(1.0))
+    doc.add_paragraph("Đoạn văn thứ hai với hình ảnh thứ hai:")
+    doc.add_picture(io.BytesIO(png_green), width=Inches(1.5))
+
+    table = doc.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "Cột 1"
+    table.cell(0, 1).text = "Cột 2"
+    table.cell(1, 0).text = "Giá trị A"
+    table.cell(1, 1).text = "Giá trị B"
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def test_word_to_markdown_with_images_and_zip_bundle():
+    """
+    Test converting .docx -> Markdown + extracted images, and exporting
+    as a ZIP folder containing <folder>/<folder>.md and <folder>/images/*.
+    """
+    docx_bytes = _build_sample_docx_with_images()
+
+    # 1. Convert via /api/word-to-markdown
+    resp = client.post(
+        "/api/word-to-markdown",
+        files={"file": ("Bao_Cao_Mau.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["folder_name"] == "Bao_Cao_Mau"
+    md = data["markdown"]
+    assert "Báo Cáo Thử Nghiệm Hình Ảnh" in md
+    assert "Đoạn văn tiếng Việt đầu tiên" in md
+    assert "Giá trị A" in md
+    assert "{width=" not in md
+
+    images = data["images"]
+    assert len(images) == 2
+    for img in images:
+        assert img["relative_path"].startswith("images/")
+        assert img["relative_path"] in md
+        assert img["size"] > 0
+        assert len(img["data_base64"]) > 0
+
+    # 2. Export folder bundle ZIP via /api/export-markdown-bundle
+    bundle_resp = client.post(
+        "/api/export-markdown-bundle",
+        json={
+            "folder_name": data["folder_name"],
+            "markdown": md,
+            "images": [
+                {"relative_path": img["relative_path"], "data_base64": img["data_base64"]}
+                for img in images
+            ],
+        },
+    )
+    assert bundle_resp.status_code == 200
+    assert bundle_resp.headers["content-type"] == "application/zip"
+    assert "Bao_Cao_Mau.zip" in bundle_resp.headers.get("Content-Disposition", "")
+
+    with zipfile.ZipFile(io.BytesIO(bundle_resp.content), "r") as zf:
+        names = set(zf.namelist())
+        assert "Bao_Cao_Mau/Bao_Cao_Mau.md" in names
+        for img in images:
+            expected_path = f"Bao_Cao_Mau/{img['relative_path']}"
+            assert expected_path in names
+            assert len(zf.read(expected_path)) == img["size"]
+        exported_md = zf.read("Bao_Cao_Mau/Bao_Cao_Mau.md").decode("utf-8")
+        assert exported_md == md
+
+    # 3. Direct one-shot /api/convert-word-to-markdown-zip
+    direct_resp = client.post(
+        "/api/convert-word-to-markdown-zip",
+        files={"file": ("Direct_Test.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert direct_resp.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(direct_resp.content), "r") as zf:
+        names = set(zf.namelist())
+        assert "Direct_Test/Direct_Test.md" in names
+        assert any(n.startswith("Direct_Test/images/") for n in names)
+
+
+@pytest.mark.asyncio
+async def test_word_to_markdown_omml_math_roundtrip():
+    """Verify OMML math equations inside a .docx convert back to LaTeX math in Markdown."""
+    settings_obj = DocumentSettings(
+        paper_size="A4",
+        margins="normal",
+        font_family="Times New Roman",
+        font_size=12,
+    )
+    docx_bytes, _, _ = await docx_converter.convert_markdown_to_docx(
+        SAMPLE_2_COMPLEX_MATH, settings_obj
+    )
+    resp = client.post(
+        "/api/word-to-markdown",
+        files={"file": ("Math_Roundtrip.docx", docx_bytes, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert resp.status_code == 200
+    md = resp.json()["markdown"]
+    assert "$" in md
+    assert "\\frac" in md or "\\sum" in md or "\\int" in md
+
+
+def test_word_to_markdown_fallback_and_validation():
+    """Verify python-docx fallback extraction and invalid/.doc rejection."""
+    from app.word_to_md_converter import word_to_md_converter
+
+    docx_bytes = _build_sample_docx_with_images()
+    warnings = []
+    md_fb, imgs_fb = word_to_md_converter._fallback_python_docx_to_md(docx_bytes, warnings)
+    assert "# Báo Cáo Thử Nghiệm Hình Ảnh" in md_fb
+    assert len(imgs_fb) == 2
+    assert all(img.relative_path in md_fb for img in imgs_fb)
+    assert "| Cột 1 | Cột 2 |" in md_fb
+
+    # Reject legacy .doc extension
+    resp_doc = client.post(
+        "/api/word-to-markdown",
+        files={"file": ("old.doc", b"fake-binary", "application/msword")},
+    )
+    assert resp_doc.status_code == 400
+
+    # Reject corrupted .docx
+    resp_bad = client.post(
+        "/api/word-to-markdown",
+        files={"file": ("corrupt.docx", b"not-a-zip", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert resp_bad.status_code == 400
+
+
+def test_word_to_markdown_trailing_control_space_cleanup():
+    """
+    Regression test for Pandoc OMML trailing control space `\\ ` before `$$`/`$`,
+    which caused KaTeX parse errors on numbered equations like `(1.1)` and `\\right.\\ $$`.
+    """
+    from app.word_to_md_converter import word_to_md_converter
+
+    raw_pandoc_md = (
+        "- **Định nghĩa 1.1**:\n\n"
+        "  $$a_{1}x_{1} + a_{2}x_{2} + \\cdots + a_{n}x_{n} = b\\ (1.1)\\ $$\n\n"
+        "- **Hệ phương trình**:\n\n"
+        "  $$\\left\\{ \\begin{matrix}\n"
+        "a_{11}x_{1} = b_{1} \\\\\n"
+        "\\vdots \\phantom{\\ } \\\\\n"
+        "a_{m1}x_{1} = b_{m}\n"
+        "\\end{matrix} \\right.\\ \\ (1.3)\\ $$\n\n"
+        "$$f(x) = \\left\\{ \\begin{matrix} x & x \\geq 0 \\\\ 0 & x < 0 \\end{matrix} \\right.\\ $$\n\n"
+        "Inline $\\ x + y\\ $ and `code $a\\ $`.\n"
+    )
+    cleaned = word_to_md_converter._cleanup_markdown(raw_pandoc_md)
+
+    assert "\\ (1.1)\\" not in cleaned
+    assert "\\ (1.3)\\" not in cleaned
+    assert "\\right.\\" not in cleaned
+    assert "$$a_{1}x_{1} + a_{2}x_{2} + \\cdots + a_{n}x_{n} = b \\quad (1.1)$$" in cleaned
+    assert "\\end{matrix} \\right. \\quad (1.3)\n$$" in cleaned
+    assert "\\end{matrix} \\right.$$" in cleaned
+    assert "$x + y$" in cleaned
+    # Inline code must remain untouched
+    assert "`code $a\\ $`" in cleaned

@@ -4,7 +4,15 @@ import { InputPane } from './components/InputPane';
 import { PreviewPane } from './components/PreviewPane';
 import { SettingsModal } from './components/SettingsModal';
 import { WarningsBanner } from './components/WarningsBanner';
-import type { AISource, BlockItem, DocumentSettings, HealthStatus, WarningItem } from './types';
+import { WordToMarkdownWorkspace } from './components/WordToMarkdownWorkspace';
+import type {
+  AISource,
+  AppMode,
+  BlockItem,
+  DocumentSettings,
+  HealthStatus,
+  WarningItem
+} from './types';
 import {
   fetchHealth,
   normalizeWithDeepSeek,
@@ -14,8 +22,11 @@ import {
   exportLatex,
   uploadDocumentFile
 } from './services/api';
+import { triggerBlobDownload } from './services/markdownRenderer';
 
 export const App: React.FC = () => {
+  const [mode, setMode] = useState<AppMode>('md-to-word');
+  const [pendingWordFile, setPendingWordFile] = useState<File | null>(null);
   const [rawText, setRawText] = useState<string>('');
   const [rawHtml, setRawHtml] = useState<string>('');
   const [source, setSource] = useState<AISource>('auto');
@@ -137,16 +148,7 @@ export const App: React.FC = () => {
     setIsExporting(true);
     try {
       const { blob, filename, warningsCount } = await convertToDocx(processedMarkdown, settings);
-      
-      // Trigger instant browser download
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = downloadUrl;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(downloadUrl);
+      triggerBlobDownload(blob, filename);
 
       if (warningsCount > 0) {
         console.info(`Tài liệu được xuất với ${warningsCount} lưu ý định dạng.`);
@@ -174,15 +176,7 @@ export const App: React.FC = () => {
       if (!customFilename.endsWith('.tex')) customFilename += '.tex';
 
       const { blob, filename } = await exportLatex(processedMarkdown, standalone, customFilename);
-
-      const downloadUrl = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = downloadUrl;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(downloadUrl);
+      triggerBlobDownload(blob, filename);
     } catch (err: any) {
       alert(`Lỗi khi xuất file LaTeX: ${err.message}`);
     } finally {
@@ -192,6 +186,13 @@ export const App: React.FC = () => {
 
   // 4. File upload
   const handleFileUpload = async (file: File) => {
+    if (file.name.toLowerCase().endsWith('.docx')) {
+      setPendingWordFile(file);
+      setWarnings([]);
+      setMode('word-to-md');
+      return;
+    }
+
     try {
       const result = await uploadDocumentFile(file);
       setRawText(result.markdown);
@@ -221,43 +222,56 @@ export const App: React.FC = () => {
         onOpenSettings={() => setIsSettingsOpen(true)}
         apiKey={apiKey}
         model={model}
+        mode={mode}
+        onModeChange={(nextMode) => {
+          setMode(nextMode);
+          setWarnings([]);
+        }}
       />
 
       {/* Warnings & Notices Banner */}
       <WarningsBanner warnings={warnings} onDismiss={() => setWarnings([])} />
 
       {/* Main Dual Workspace */}
-      <main className="main-workspace">
-        <InputPane
-          rawText={rawText}
-          setRawText={setRawText}
-          rawHtml={rawHtml}
-          setRawHtml={setRawHtml}
-          source={source}
-          setSource={setSource}
-          apiKey={apiKey}
-          setApiKey={handleApiKeyChange}
-          model={model}
-          setModel={handleModelChange}
-          onNormalize={handleNormalize}
-          onDirectConvert={handleDirectConvert}
-          onClear={handleClear}
-          onFileUpload={handleFileUpload}
-          isNormalizing={isNormalizing}
-          isDirectConverting={isDirectConverting}
+      {mode === 'word-to-md' ? (
+        <WordToMarkdownWorkspace
+          onWarnings={setWarnings}
+          initialFile={pendingWordFile}
+          onInitialFileConsumed={() => setPendingWordFile(null)}
         />
+      ) : (
+        <main className="main-workspace">
+          <InputPane
+            rawText={rawText}
+            setRawText={setRawText}
+            rawHtml={rawHtml}
+            setRawHtml={setRawHtml}
+            source={source}
+            setSource={setSource}
+            apiKey={apiKey}
+            setApiKey={handleApiKeyChange}
+            model={model}
+            setModel={handleModelChange}
+            onNormalize={handleNormalize}
+            onDirectConvert={handleDirectConvert}
+            onClear={handleClear}
+            onFileUpload={handleFileUpload}
+            isNormalizing={isNormalizing}
+            isDirectConverting={isDirectConverting}
+          />
 
-        <PreviewPane
-          processedMarkdown={processedMarkdown}
-          setProcessedMarkdown={setProcessedMarkdown}
-          blocks={blocks}
-          onExportDocx={handleExportDocx}
-          isExporting={isExporting}
-          onExportLatex={handleExportLatex}
-          isExportingLatex={isExportingLatex}
-          warningsCount={warnings.length}
-        />
-      </main>
+          <PreviewPane
+            processedMarkdown={processedMarkdown}
+            setProcessedMarkdown={setProcessedMarkdown}
+            blocks={blocks}
+            onExportDocx={handleExportDocx}
+            isExporting={isExporting}
+            onExportLatex={handleExportLatex}
+            isExportingLatex={isExportingLatex}
+            warningsCount={warnings.length}
+          />
+        </main>
+      )}
 
       {/* Settings Modal */}
       <SettingsModal

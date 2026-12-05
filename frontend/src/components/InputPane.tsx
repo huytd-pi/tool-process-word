@@ -89,6 +89,7 @@ export const InputPane: React.FC<InputPaneProps> = ({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       onFileUpload(e.target.files[0]);
+      e.target.value = '';
     }
   };
 
@@ -163,7 +164,7 @@ export const InputPane: React.FC<InputPaneProps> = ({
           <button
             className="btn-tool"
             onClick={() => fileInputRef.current?.click()}
-            title="Tải file .md, .txt hoặc .html"
+            title="Tải file .md, .txt, .html hoặc Word (.docx)"
           >
             <Upload size={14} />
             <span>Tải File Lên</span>
@@ -172,7 +173,7 @@ export const InputPane: React.FC<InputPaneProps> = ({
             type="file"
             ref={fileInputRef}
             onChange={handleFileChange}
-            accept=".md,.txt,.html,.htm"
+            accept=".md,.txt,.html,.htm,.docx"
             style={{ display: 'none' }}
           />
 

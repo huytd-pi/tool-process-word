@@ -48,3 +48,21 @@ export interface HealthStatus {
 }
 
 export type AISource = 'chatgpt' | 'gemini' | 'notebooklm' | 'auto';
+
+export type AppMode = 'md-to-word' | 'word-to-md';
+
+export interface ExtractedImageItem {
+  filename: string;
+  relative_path: string;
+  mime_type: string;
+  size: number;
+  data_base64: string;
+}
+
+export interface WordToMarkdownResponse {
+  folder_name: string;
+  markdown: string;
+  images: ExtractedImageItem[];
+  warnings: WarningItem[];
+  blocks?: BlockItem[];
+}

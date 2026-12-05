@@ -2,7 +2,7 @@ import os
 import re
 import shutil
 import urllib.parse
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,12 +15,16 @@ from .schemas import (
     HealthResponse,
     DocumentSettings,
     LatexConvertRequest,
-    LatexConvertResponse
+    LatexConvertResponse,
+    ExtractedImageItem,
+    WordToMarkdownResponse,
+    ExportMarkdownBundleRequest
 )
 from .html_parser import html_parser
 from .math_sanitizer import math_sanitizer
 from .deepseek_service import deepseek_service
 from .docx_converter import docx_converter
+from .word_to_md_converter import word_to_md_converter
 from .utils import sanitize_filename
 
 app = FastAPI(
@@ -38,6 +42,16 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["Content-Disposition", "X-Warnings-Count", "X-Suggested-Filename"]
 )
+
+
+@app.middleware("http")
+async def prevent_index_html_cache(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path in ("/", "/index.html"):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+    return response
 
 @app.get("/api/health", response_model=HealthResponse)
 def health_check():
@@ -122,6 +136,18 @@ async def normalize_endpoint(req: NormalizeRequest):
         success=True
     )
 
+def _build_download_headers(filename: str, default_ext: str, warnings_count: int) -> dict:
+    encoded_filename = urllib.parse.quote(filename)
+    ascii_filename = re.sub(r'[^\x20-\x7E]+', '_', filename).replace('"', '')
+    if not ascii_filename.lower().endswith(default_ext.lower()):
+        ascii_filename += default_ext
+    return {
+        "Content-Disposition": f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{encoded_filename}',
+        "X-Warnings-Count": str(warnings_count),
+        "X-Suggested-Filename": encoded_filename,
+    }
+
+
 @app.post("/api/convert")
 async def convert_endpoint(req: ConvertRequest):
     md_text = req.markdown.strip()
@@ -136,15 +162,7 @@ async def convert_endpoint(req: ConvertRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Lỗi chuyển đổi Word: {str(e)}")
 
-    encoded_filename = urllib.parse.quote(safe_filename)
-    ascii_filename = re.sub(r'[^\x20-\x7E]+', '_', safe_filename).replace('"', '')
-    if not ascii_filename.endswith(".docx"):
-        ascii_filename += ".docx"
-    headers = {
-        "Content-Disposition": f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{encoded_filename}',
-        "X-Warnings-Count": str(len(warnings)),
-        "X-Suggested-Filename": encoded_filename
-    }
+    headers = _build_download_headers(safe_filename, ".docx", len(warnings))
 
     return Response(
         content=docx_bytes,
@@ -188,16 +206,7 @@ async def export_latex_endpoint(req: LatexConvertRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Lỗi xuất file LaTeX: {str(e)}")
 
-    encoded_filename = urllib.parse.quote(safe_filename)
-    ascii_filename = re.sub(r'[^\x20-\x7E]+', '_', safe_filename).replace('"', '')
-    if not ascii_filename.endswith(".tex"):
-        ascii_filename += ".tex"
-
-    headers = {
-        "Content-Disposition": f'attachment; filename="{ascii_filename}"; filename*=UTF-8\'\'{encoded_filename}',
-        "X-Warnings-Count": str(len(warnings)),
-        "X-Suggested-Filename": encoded_filename
-    }
+    headers = _build_download_headers(safe_filename, ".tex", len(warnings))
 
     return Response(
         content=latex_str.encode("utf-8"),
@@ -209,7 +218,33 @@ async def export_latex_endpoint(req: LatexConvertRequest):
 async def upload_file_endpoint(file: UploadFile = File(...)):
     filename = file.filename or ""
     content_bytes = await file.read()
-    
+
+    if filename.lower().endswith(".docx"):
+        try:
+            md_text, images, warnings, folder_name = word_to_md_converter.convert_docx_to_markdown(
+                content_bytes, filename
+            )
+            return {
+                "filename": filename,
+                "folder_name": folder_name,
+                "markdown": md_text,
+                "images": [
+                    {
+                        "filename": img.filename,
+                        "relative_path": img.relative_path,
+                        "mime_type": img.mime_type,
+                        "size": img.size,
+                        "data_base64": img.to_base64(),
+                    }
+                    for img in images
+                ],
+                "warnings": warnings,
+            }
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Lỗi đọc file Word: {str(e)}")
+
     try:
         content_text = content_bytes.decode("utf-8")
     except UnicodeDecodeError:
@@ -230,6 +265,110 @@ async def upload_file_endpoint(file: UploadFile = File(...)):
         "markdown": sanitized_md,
         "warnings": warnings
     }
+
+
+@app.post("/api/word-to-markdown", response_model=WordToMarkdownResponse)
+async def word_to_markdown_endpoint(file: UploadFile = File(...)):
+    filename = file.filename or "document.docx"
+    lower_name = filename.lower()
+    if lower_name.endswith(".doc"):
+        raise HTTPException(
+            status_code=400,
+            detail="Định dạng .doc cũ chưa được hỗ trợ trực tiếp. Vui lòng mở bằng Word và lưu lại dưới dạng .docx."
+        )
+    if not lower_name.endswith(".docx"):
+        raise HTTPException(
+            status_code=400,
+            detail="Vui lòng chọn file Word có định dạng .docx"
+        )
+
+    content_bytes = await file.read()
+    try:
+        md_text, images, warnings, folder_name = word_to_md_converter.convert_docx_to_markdown(
+            content_bytes, filename
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Lỗi chuyển đổi Word sang Markdown: {str(e)}")
+
+    blocks = deepseek_service.parse_markdown_to_blocks(md_text) if md_text.strip() else []
+    image_items = [
+        ExtractedImageItem(
+            filename=img.filename,
+            relative_path=img.relative_path,
+            mime_type=img.mime_type,
+            size=img.size,
+            data_base64=img.to_base64(),
+        )
+        for img in images
+    ]
+    return WordToMarkdownResponse(
+        folder_name=folder_name,
+        markdown=md_text,
+        images=image_items,
+        warnings=warnings,
+        blocks=blocks,
+    )
+
+
+@app.post("/api/export-markdown-bundle")
+async def export_markdown_bundle_endpoint(req: ExportMarkdownBundleRequest):
+    if not req.markdown.strip():
+        raise HTTPException(status_code=400, detail="Nội dung Markdown không được để trống")
+
+    referenced_images = [
+        {"relative_path": img.relative_path, "data_base64": img.data_base64}
+        for img in req.images
+        if img.relative_path in req.markdown
+        or urllib.parse.quote(img.relative_path) in req.markdown
+    ]
+
+    try:
+        zip_bytes, zip_filename = word_to_md_converter.build_markdown_zip(
+            req.folder_name, req.markdown, referenced_images
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Lỗi đóng gói thư mục Markdown: {str(e)}")
+
+    headers = _build_download_headers(zip_filename, ".zip", 0)
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers=headers,
+    )
+
+
+@app.post("/api/convert-word-to-markdown-zip")
+async def convert_word_to_markdown_zip_endpoint(file: UploadFile = File(...)):
+    filename = file.filename or "document.docx"
+    if not filename.lower().endswith(".docx"):
+        raise HTTPException(status_code=400, detail="Vui lòng chọn file Word có định dạng .docx")
+
+    content_bytes = await file.read()
+    try:
+        md_text, images, warnings, folder_name = word_to_md_converter.convert_docx_to_markdown(
+            content_bytes, filename
+        )
+        zip_bytes, zip_filename = word_to_md_converter.build_markdown_zip(
+            folder_name,
+            md_text,
+            [
+                {"relative_path": img.relative_path, "data_base64": img.to_base64()}
+                for img in images
+            ],
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Lỗi chuyển đổi Word sang gói Markdown: {str(e)}")
+
+    headers = _build_download_headers(zip_filename, ".zip", len(warnings))
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers=headers,
+    )
 
 # Mount static frontend build if it exists
 frontend_dist = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../frontend/dist"))

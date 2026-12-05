@@ -70,3 +70,26 @@ class LatexConvertResponse(BaseModel):
     latex: str
     filename: str
     warnings: List[WarningItem] = Field(default_factory=list)
+
+class ExtractedImageItem(BaseModel):
+    filename: str
+    relative_path: str
+    mime_type: str
+    size: int
+    data_base64: str
+
+class WordToMarkdownResponse(BaseModel):
+    folder_name: str
+    markdown: str
+    images: List[ExtractedImageItem] = Field(default_factory=list)
+    warnings: List[WarningItem] = Field(default_factory=list)
+    blocks: Optional[List[BlockItem]] = None
+
+class ExportMarkdownBundleImage(BaseModel):
+    relative_path: str
+    data_base64: str
+
+class ExportMarkdownBundleRequest(BaseModel):
+    folder_name: str = "Tai_Lieu_Markdown"
+    markdown: str
+    images: List[ExportMarkdownBundleImage] = Field(default_factory=list)

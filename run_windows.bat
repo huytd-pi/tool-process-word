@@ -62,8 +62,16 @@ echo.
 
 set "PYTHONPATH=%SCRIPT_DIR%backend;%SCRIPT_DIR%"
 
-REM Open browser
-start "" "http://localhost:8000"
+REM Check if port 8000 is already occupied by an older instance
+netstat -ano | findstr /R ":8000 .*LISTENING" >nul 2>&1
+if not errorlevel 1 (
+    echo [!] CANH BAO: Cong 8000 dang duoc su dung boi mot tien trinh khac!
+    echo [!] Neu ban dang mo phien ban cu, hay dong cua so server cu truoc khi chay lai.
+    echo.
+)
+
+REM Open browser after a short delay so Uvicorn is ready
+start "" /b cmd /c "timeout /t 2 /nobreak >nul & start "" "http://localhost:8000""
 
 REM Run Uvicorn directly
 python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
