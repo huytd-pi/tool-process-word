@@ -1,6 +1,8 @@
 # DocxMath Studio 🚀
 
-Ứng dụng web chạy trên Google Chrome để chuyển đổi nội dung sao chép từ **ChatGPT**, **Gemini** và **NotebookLM** thành tài liệu Microsoft Word `.docx` chuyên nghiệp với **Word Equation (OMML) chuẩn, có thể nhấp đúp và chỉnh sửa trực tiếp trong Microsoft Word**.
+Ứng dụng web chạy cục bộ trên trình duyệt để chuyển đổi hai chiều giữa **Markdown / LaTeX** (sao chép từ **ChatGPT**, **Gemini**, **NotebookLM**) và **Microsoft Word (`.docx`)**:
+- **Markdown / AI → Word (`.docx`)**: xuất tài liệu Word chuyên nghiệp với **Word Equation (OMML) chuẩn, nhấp đúp chỉnh sửa trực tiếp trong Microsoft Word**, hoặc xuất mã **LaTeX (`.tex`)**.
+- **Word (`.docx`) → Markdown**: chuyển ngược file Word sang file `.md` (giữ nguyên tiêu đề, bảng biểu, công thức toán LaTeX) và tự động tách toàn bộ hình ảnh vào một thư mục tải về hoàn chỉnh.
 
 ---
 
@@ -14,7 +16,7 @@
 2. **Tiếp nhận dữ liệu thông minh từ Clipboard**:
    - Tự động đọc đồng thời cả `text/html` và `text/plain` từ Clipboard API khi người dùng nhấn `Ctrl+V`.
    - Bóc tách chính xác công thức từ cấu trúc HTML KaTeX/MathJax của ChatGPT, Gemini và NotebookLM mà không làm nhân đôi văn bản hay mất ký hiệu.
-   - Hỗ trợ tải lên file tài liệu có sẵn (`.md`, `.txt`, `.html`).
+   - Hỗ trợ tải lên file tài liệu có sẵn (`.md`, `.txt`, `.html`, hoặc `.docx` — tự động chuyển sang chế độ **Word → Markdown**).
 
 3. **Tích hợp DeepSeek API bảo toàn nguyên văn**:
    - Nhận diện và chuẩn hóa các bài viết bị xáo trộn hoặc dán thô về cấu trúc Markdown + LaTeX chuẩn.
@@ -30,6 +32,16 @@
    - Khối mã nguồn hiển thị font Consolas với nền xám nhạt và đường viền trang trí.
    - Nhúng trực tiếp ảnh dán từ clipboard (dạng base64) và tải ảnh từ URL an toàn.
    - Tùy chỉnh khổ giấy (A4 / Letter), 4 mức lề trang, cỡ chữ, phông chữ (Times New Roman, Arial, Calibri, Segoe UI, Roboto) và độ giãn dòng.
+
+5. **Chuyển đổi ngược Word (`.docx`) sang Markdown kèm thư mục hình ảnh**:
+   - Kéo thả hoặc chọn file `.docx` ở tab **`Word → Markdown`** (hoặc tải trực tiếp từ nút **`Tải File Lên`**).
+   - Trích xuất văn bản, tiêu đề, danh sách, bảng biểu Markdown và dịch công thức Word Equation (OMML) về cú pháp LaTeX (`$...$`, `$$...$$`); tự động dọn khoảng trắng điều khiển `\ ` dư thừa từ Pandoc và chuẩn hóa số thứ tự phương trình (`\quad (1.1)`).
+   - Tách toàn bộ hình ảnh nhúng trong tài liệu Word vào thư mục con `images/` với đường dẫn tương đối chuẩn (`![...](images/image_1.png)`), kèm tab **Hình Ảnh** để kiểm tra từng ảnh đã trích xuất.
+   - Xem trước trực quan (hiển thị cả công thức KaTeX lẫn hình ảnh trích xuất), chỉnh sửa trực tiếp mã Markdown và đổi tên thư mục trước khi xuất.
+   - **Tải xuống trọn bộ thư mục**:
+     - **`Tải Folder Markdown (.zip)`**: tải file `.zip` chứa thư mục `<tên_tài_liệu>/` gồm `<tên_tài_liệu>.md` và `<tên_tài_liệu>/images/*`.
+     - **`Lưu Thành Folder...`** (trình duyệt Chrome / Edge): ghi trực tiếp thành thư mục thật ra ổ đĩa qua File System Access API mà không cần giải nén.
+   - Tích hợp sẵn bộ fallback `python-docx` để vẫn trích xuất cấu trúc và ảnh nếu máy chưa có Pandoc.
 
 ---
 
@@ -60,6 +72,11 @@ flowchart TD
 3. **DeepSeek Normalization (Tùy chọn)**: Dùng mô hình DeepSeek để dựng lại cấu trúc bảng biểu, danh sách và phục hồi công thức toán bị gãy cú pháp, bảo toàn 100% nội dung gốc.
 4. **Pandoc OMML Generation**: Pandoc dùng bộ dịch `texmath` chuyển đổi các biểu thức LaTeX thành cây XML OMML chuẩn của Microsoft Office.
 5. **Post-processing với python-docx**: Can thiệp sâu vào cấu trúc OOXML (`word/document.xml`, `word/styles.xml`), thiết lập kích thước A4, lề trang, áp font học thuật cho mọi kịch bản ngôn ngữ, vẽ viền bảng và lặp lại tiêu đề bảng qua trang mới.
+
+### Luồng Word (`.docx`) → Markdown & Đóng gói thư mục:
+1. **Upload & Extraction (`/api/word-to-markdown`)**: Nhận file `.docx`, dùng Pandoc (`--extract-media`) hoặc bộ fallback `python-docx` để đọc văn bản, bảng, công thức OMML và toàn bộ ảnh nhúng.
+2. **Post-processing & Cleanup**: Chuyển đường dẫn ảnh về `images/image_N.<ext>`, loại bỏ thuộc tính `{width=...}` dư của Pandoc, làm sạch ký tự ẩn và sửa lỗi cú pháp toán học (`\ ` dư ở cuối khối `$$...$$`).
+3. **Preview & Bundle Export (`/api/export-markdown-bundle`, `/api/convert-word-to-markdown-zip`)**: Hiển thị bản xem trước có ảnh + KaTeX, cho phép chỉnh sửa rồi đóng gói thành file `.zip` chứa `<folder>/<folder>.md` và `<folder>/images/*` (hoặc lưu thẳng thư mục trên Chromium).
 
 ---
 
@@ -183,6 +200,7 @@ python -m pytest backend/tests/test_samples.py -v
 Kiểm thử xác nhận:
 - Toàn bộ nội dung và thứ tự các khối được bảo toàn không mất mát.
 - File DOCX chứa đầy đủ các phần tử toán học OMML (`m:oMath`, `m:oMathPara`, `m:f`, `m:rad`, `m:nary`, `m:m`).
+- Chuyển đổi ngược `.docx` → Markdown trích xuất đúng ảnh vào `images/`, đóng gói `.zip` chứa thư mục `<tên>/<tên>.md` + `<tên>/images/*`, giữ công thức toán sạch cú pháp KaTeX và hoạt động cả ở chế độ fallback `python-docx`.
 - API key không bao giờ bị lộ trong giao diện, mã phản hồi hay siêu dữ liệu tài liệu Word.
 
 ---
